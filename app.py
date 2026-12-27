@@ -1,7 +1,8 @@
-"""Website API for the option 1-5 backtests.
+"""Website API for the option 1-7 backtests.
 
 Options 1-4 use the copied S&P 500 engine. Option 5 uses the copied
-20-stock engine. This server accepts settings, runs one backtest at a
+20-stock rebound engine. Options 6 and 7 use the copied 20-stock
+entry engine. This server accepts settings, runs one backtest at a
 time, and returns progress, the equity curve, and the trades.
 """
 
@@ -20,13 +21,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import engine as option5
+import engine_option67 as option67
 import engine_sp500 as sp500
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BARS = Path(os.environ.get("BARS_DIR", ROOT / "data" / "bars"))
 REPORTS = Path(os.environ.get("REPORTS_DIR", ROOT / "data" / "reports"))
 PAGE_SIZE = 100
-READY_OPTIONS = {1, 2, 3, 4, 5}
+READY_OPTIONS = {1, 2, 3, 4, 5, 6, 7}
+TOP20_ENTRY = {6: "12:00", 7: "15:00"}
 SP500_OPTIONS = {
     1: {"ranking": "mix", "entry_time": "12:00"},
     2: {"ranking": "mix", "entry_time": "15:00"},
@@ -91,13 +94,16 @@ def _job_view(job: dict) -> dict:
     }
 
 
+def _require_calendar() -> None:
+    if not (DEFAULT_BARS.parent / "calendar.csv").is_file() and not (DEFAULT_BARS / "calendar.csv").is_file():
+        raise HTTPException(status_code=500, detail="The session calendar was not found.")
+
+
 def _require_sp500_files() -> None:
     membership = DEFAULT_BARS.parent / "membership.csv"
-    calendar = DEFAULT_BARS.parent / "calendar.csv"
     if not membership.is_file():
         raise HTTPException(status_code=500, detail="The S&P 500 membership file was not found.")
-    if not calendar.is_file() and not (DEFAULT_BARS / "calendar.csv").is_file():
-        raise HTTPException(status_code=500, detail="The session calendar was not found.")
+    _require_calendar()
 
 
 def _build_params(request: RunRequest):
@@ -117,6 +123,27 @@ def _build_params(request: RunRequest):
             rise_percent=request.rise_percent,
             trail_percent=request.trail_percent,
             allocation_percent=request.allocation_percent,
+            breakeven=request.breakeven,
+            slippage_bps=request.slippage_bps,
+            commission_per_share=request.commission_per_share,
+            scan_start=scan_start,
+            flatten_time=flatten_time,
+        )
+
+    if request.option in TOP20_ENTRY:
+        try:
+            entry_time = _parse_hhmm(TOP20_ENTRY[request.option])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Entry time must be HH:MM.") from exc
+        _require_calendar()
+        return option67, option67.BacktestParams(
+            bars_dir=DEFAULT_BARS,
+            output_dir=REPORTS,
+            start=request.start,
+            end=request.end,
+            starting_cash=request.starting_cash,
+            entry_time=entry_time,
+            trail_percent=request.trail_percent,
             breakeven=request.breakeven,
             slippage_bps=request.slippage_bps,
             commission_per_share=request.commission_per_share,
@@ -295,7 +322,7 @@ def _run_job(job_id: str, engine, params) -> None:
 
     try:
         result = engine.run_backtest(params, log=log, progress=progress, cancel=job["cancel"])
-    except (option5.BacktestCancelled, sp500.BacktestCancelled):
+    except (option5.BacktestCancelled, option67.BacktestCancelled, sp500.BacktestCancelled):
         job["status"] = "stopped"
         job["log"].append(_stamp("Stopped. No report was saved for the partial run."))
     except Exception as exc:
