@@ -1,9 +1,10 @@
-"""Website API for the option 1-7 backtests.
+"""Website API for the option 1-8 backtests.
 
 Options 1-4 use the copied S&P 500 engine. Option 5 uses the copied
 20-stock rebound engine. Options 6 and 7 use the copied 20-stock
-entry engine. This server accepts settings, runs one backtest at a
-time, and returns progress, the equity curve, and the trades.
+entry engine. Option 8 uses the copied short-term momentum engine.
+This server accepts settings, runs one backtest at a time, and
+returns progress, the equity curve, and the trades.
 """
 
 from __future__ import annotations
@@ -20,15 +21,16 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-import engine as option5
-import engine_option67 as option67
-import engine_sp500 as sp500
+import engine_option1_4 as sp500
+import engine_option5 as option5
+import engine_option6_7 as option67
+import engine_option8 as option8
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BARS = Path(os.environ.get("BARS_DIR", ROOT / "data" / "bars"))
 REPORTS = Path(os.environ.get("REPORTS_DIR", ROOT / "data" / "reports"))
 PAGE_SIZE = 100
-READY_OPTIONS = {1, 2, 3, 4, 5, 6, 7}
+READY_OPTIONS = {1, 2, 3, 4, 5, 6, 7, 8}
 TOP20_ENTRY = {6: "12:00", 7: "15:00"}
 SP500_OPTIONS = {
     1: {"ranking": "mix", "entry_time": "12:00"},
@@ -57,6 +59,9 @@ class RunRequest(BaseModel):
     end: date
     starting_cash: float = Field(default=100_000.0, gt=0)
     rise_percent: float = Field(default=0.50, gt=0)
+    minute_1_percent: float = Field(default=0.15, gt=0)
+    minute_3_percent: float = Field(default=0.30, gt=0)
+    minute_5_percent: float = Field(default=0.50, gt=0)
     trail_percent: float = Field(default=0.25, gt=0)
     allocation_percent: float = Field(default=10.0, gt=0, le=100)
     top_n: int = Field(default=10, ge=1, le=50)
@@ -112,6 +117,26 @@ def _build_params(request: RunRequest):
         flatten_time = _parse_hhmm(request.flatten_time)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Scan start and flatten must be HH:MM.") from exc
+
+    if request.option == 8:
+        _require_sp500_files()
+        return option8, option8.BacktestParams(
+            bars_dir=DEFAULT_BARS,
+            output_dir=REPORTS,
+            start=request.start,
+            end=request.end,
+            starting_cash=request.starting_cash,
+            minute_1_percent=request.minute_1_percent,
+            minute_3_percent=request.minute_3_percent,
+            minute_5_percent=request.minute_5_percent,
+            trail_percent=request.trail_percent,
+            allocation_percent=request.allocation_percent,
+            breakeven=request.breakeven,
+            slippage_bps=request.slippage_bps,
+            commission_per_share=request.commission_per_share,
+            scan_start=scan_start,
+            flatten_time=flatten_time,
+        )
 
     if request.option == 5:
         return option5, option5.BacktestParams(
@@ -322,7 +347,7 @@ def _run_job(job_id: str, engine, params) -> None:
 
     try:
         result = engine.run_backtest(params, log=log, progress=progress, cancel=job["cancel"])
-    except (option5.BacktestCancelled, option67.BacktestCancelled, sp500.BacktestCancelled):
+    except (option5.BacktestCancelled, option67.BacktestCancelled, sp500.BacktestCancelled, option8.BacktestCancelled):
         job["status"] = "stopped"
         job["log"].append(_stamp("Stopped. No report was saved for the partial run."))
     except Exception as exc:
